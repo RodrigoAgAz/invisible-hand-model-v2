@@ -7,11 +7,14 @@ Model: linear regression on log prices (fitted with numpy least squares)
     log(winning unit price) = b0 + b1*log(last award unit price for the same NSN)
                               + b2*log(quantity) + b3*approved_source_only + b4*n_approved_sources
 Baseline: the winning price equals the last award price for the NSN.
-Split: random 70/30, seed 42. Fitted coefficients are written to ml/v1/v1_model.json, which the app loads.
+Split: random 70/30, seed 42. Fitted coefficients are written to ml/v1/v1_model.json (a record of the fit)
+and saved as plain numbers in ml/v1/price_model.py, the file the app uses; the end of this script checks
+that price_model.py reproduces the fit on every row. The decision logic is ml/v1/bid_rules.py.
 
 Run from ml/:  python v1/fit_v1.py
 """
 import json
+import math
 from datetime import date
 from pathlib import Path
 
@@ -79,6 +82,18 @@ def main():
     }
     OUT.write_text(json.dumps(model, indent=2) + "\n")
     print(f"wrote {OUT}")
+
+    # price_model.py is the packaged model the app uses: its saved numbers must reproduce this fit.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from price_model import predict_price  # noqa: E402
+
+    fitted = np.exp(np.column_stack([np.ones(len(rows))] + [rows[f].values for f in FEATURES]) @ coef)
+    packaged = np.array([
+        predict_price(math.exp(r.log_last_price), math.exp(r.log_quantity), r.approved_source_only, r.n_approved_sources)
+        for r in rows.itertuples()
+    ])
+    matches = int(np.sum(np.isclose(packaged, fitted, rtol=1e-9)))
+    print(f"price_model.predict_price matches the fit on {matches} of {len(rows)} rows")
 
 
 if __name__ == "__main__":

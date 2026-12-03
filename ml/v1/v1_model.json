@@ -1,0 +1,21 @@
+{
+  "name": "Invisible Hand group v1: winning unit price",
+  "features": [
+    "log_last_price",
+    "log_quantity",
+    "approved_source_only",
+    "n_approved_sources"
+  ],
+  "intercept": 0.5476528422801221,
+  "coefficients": {
+    "log_last_price": 0.9454221252243228,
+    "log_quantity": -0.07210250971721437,
+    "approved_source_only": -0.015536171462060395,
+    "n_approved_sources": 0.0036415546365251112
+  },
+  "train_rows": 4169,
+  "test_rows": 1786,
+  "test_mape_v1": 0.2452,
+  "test_mape_baseline": 0.2567,
+  "data": "team synthetic DIBBS award history (dibbs_ml.synthetic, end 2026-11-30)"
+}

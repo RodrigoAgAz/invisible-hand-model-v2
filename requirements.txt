@@ -1,0 +1,3 @@
+# Group v1 model (ml/v1/fit_v1.py)
+numpy>=2.0
+pandas>=2.2

@@ -16,6 +16,7 @@ The first v2 attempt (regression on log price + one bell-curve spread) is kept i
 
 | File | What it is |
 |---|---|
+| `SPEC.md` | Full technical specification: data, model, decision rule, evaluation, app, deployment |
 | `export_awards.py` | Reads the award history (SELECT only; `DATABASE_PUBLIC_URL` from the environment) into `ml/v2/data/` (git-ignored) |
 | `build_rows.py` | One row per award with strictly-earlier features (last price, volatility, days since last award) |
 | `fit_v2.py` | Design selection on validation, final table, all test results, `v2_model.json`, and the check that the packaged model reproduces the fit |

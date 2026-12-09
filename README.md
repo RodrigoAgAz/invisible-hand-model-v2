@@ -6,15 +6,17 @@ receives the finished model files.
 ## Group v2 model (`ml/v2/`, tag `v2`): the one the app uses
 
 Real DIBBS awards (production `award_history`, production price filter), time-ordered split (train / 2
-validation months / 3 test months). One regression on log price (inflation-adjusted last price, quantity,
-approved-source facts), one spread (sigma) for the 80% range and P(win), and the bid that maximises
-P(win) x (bid - landed cost).
+validation months / 3 test months). Each line is put in one of 20 part types: how much the part's price has
+moved between its earlier awards (5 groups) x how old its last award is (4 groups). For each type, a table of how
+far past winning prices landed from the last award price gives the predicted price, the 80% range and P(win);
+the bid maximises P(win) x (bid - landed cost), and the rule says NO BID if the line is expected to make under $50.
+The first v2 attempt (regression on log price + one bell-curve spread) is kept in `fit_v2.py` as a comparison.
 
 | File | What it is |
 |---|---|
 | `export_awards.py` | Reads the award history (SELECT only; `DATABASE_PUBLIC_URL` from the environment) into `ml/v2/data/` (git-ignored) |
-| `build_rows.py` | One row per award with strictly-earlier features |
-| `fit_v2.py` | Feature selection on validation, final fit, all test results, `v2_model.json`, and the check that the packaged model reproduces the fit |
+| `build_rows.py` | One row per award with strictly-earlier features (last price, volatility, days since last award) |
+| `fit_v2.py` | Design selection on validation, final table, all test results, `v2_model.json`, and the check that the packaged model reproduces the fit |
 | `compare_lgbm.py` | Scores production's held-out LightGBM on the same test rows |
 | `price_model.py`, `bid_rules.py`, `INTEGRATION.md` | The packaged model and decision logic for the app (standard library only) |
 

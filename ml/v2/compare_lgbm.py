@@ -25,14 +25,14 @@ LGBM = HERE / "data" / "lgbm_test_predictions.csv"
 def main():
     rec = json.loads(F.OUT.read_text())
     rows = F.build_rows(pd.read_csv(F.DATA, dtype={"nsn": str, "fsc": str}))
-    f = F.features(rows)
     te = rows.award_date > pd.Timestamp(rec["split"]["test"]["from"]) - pd.Timedelta(days=1)
     T = rows[te].reset_index(drop=True)
-    y = f.y[te].to_numpy()
-    cols, coef = rec["features"], np.array([rec["intercept"]] + [rec["coefficients"][c] for c in rec["features"]])
-    preds = {"baseline": f.log_last_price[te].to_numpy(),
-             "v1": F.V1["intercept"] + sum(F.V1["coefficients"][c] * f[c][te].to_numpy() for c in F.V1["features"]),
-             "v2": F.predict(f[te], cols, coef)}
+    y = np.log(T.unit_price.to_numpy())
+    log_last = np.log(T.last_price.to_numpy())
+    v1_x = [log_last, np.log(T.quantity.to_numpy()), T.approved_source_only.to_numpy(), T.n_approved_sources.to_numpy()]
+    preds = {"baseline": log_last,
+             "v1": F.V1["intercept"] + sum(F.V1["coefficients"][c] * x for c, x in zip(F.V1["features"], v1_x)),
+             "v2": log_last + np.array([rec["cells"][k][49] for k in F.DESIGNS[rec["design"]](T)])}
 
     lg = pd.read_csv(LGBM, dtype={"nsn": str}, parse_dates=["award_date"])
     key = ["nsn", "award_date", "unit_price", "quantity"]

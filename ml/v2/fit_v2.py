@@ -1,16 +1,20 @@
-"""Group v2 model on real DIBBS awards: one regression, one spread, one bid rule.
+"""Group v2 model on real DIBBS awards: a lookup table of past price moves, and a profit-maximising bid.
 
-  1. Price model (least squares on log prices):
-       log(winning unit price) = b0 + b1*log(last price) + b2*log(quantity) + b3*approved_source_only
-                                 + b4*n_approved_sources + [terms kept by step B1]
-     Candidate terms: inflation-adjusted last price (replaces the raw last price), log(days since last award),
-     log(1 + number of prior awards), one adjustment per weapon supply class (2530, 1005, 1010, 1055, 5855).
-  2. Spread: sigma = standard deviation of the log-price errors on the validation months.
-  3. P(win at bid b) = P(winning price > b) = 1 - Phi((ln b - predicted log price) / sigma).
-  4. Recommended bid = the b that maximises P(win) * (b - landed cost), on a grid from cost*1.05 to 2x the prediction.
+  x (known before the award, from the NSN's earlier awards only):
+      last_price (most recent earlier award date), volatility (median absolute log price change between earlier
+      award dates), age (days since the last award)
+  y = log(winning unit price / last_price): how far the winning price moves from the last award.
+
+  1. Cell: 5 volatility groups (never moved, <5%, 5-15%, >15%, only one earlier award date) x 4 age groups
+     (<3 months, 3-12 months, 1-3 years, >3 years) = 20 cells.
+  2. Table: for each cell, the 99 percentiles of y over the training awards in that cell.
+  3. P(win at bid b) = share of the cell's percentiles above log(b / last_price). Predicted price = 50th percentile.
+  4. Bid (bid_rules.py): one cent under the percentile price that maximises P(win) x (bid - landed cost);
+     NO BID if the expected profit for the line is under $50.
 
 Split by award date (never random): test = last 3 months, validation = the 2 months before, train = the rest.
-Terms are chosen on validation only; test is scored once. Rows come from build_rows.py (strictly-prior features).
+The cell design is chosen on validation only; test is scored once. Rows come from build_rows.py.
+The first v2 attempt (regression on log price + one bell-curve spread) is kept as a comparison row.
 
 Run from ml/:  python v2/fit_v2.py   (needs ml/v2/data/awards.csv from export_awards.py)
 """
@@ -20,16 +24,16 @@ import math
 import sys
 from datetime import date
 from pathlib import Path
+from statistics import NormalDist
 
 import numpy as np
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
-from bid_rules import decide as v2_decide  # noqa: E402  (the packaged v2 files the app uses)
-from build_rows import DATA, WEAPON_FSCS, build_rows  # noqa: E402
 import price_model  # noqa: E402
-from price_model import adjusted_last_price, predict_log_price  # noqa: E402
+from bid_rules import decide as v2_decide  # noqa: E402  (the packaged v2 files the app uses)
+from build_rows import DATA, WEAPON_FSCS, build_rows, contract_base  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("v1_bid_rules", HERE.parent / "v1" / "bid_rules.py")
 v1_rules = importlib.util.module_from_spec(_spec)
@@ -37,37 +41,43 @@ _spec.loader.exec_module(v1_rules)  # ml/v1/bid_rules.py, unchanged (same file n
 
 OUT = HERE / "v2_model.json"
 V1 = json.loads((HERE.parent / "v1" / "v1_model.json").read_text())
-MIN_GAIN = 0.002  # keep a term only if it lowers validation median abs % error by >= 0.2 points
-BASE = ["log_last_price", "log_quantity", "approved_source_only", "n_approved_sources"]
-CANDIDATES = {  # name -> columns it adds (the inflation term swaps the raw last price for the adjusted one)
-    "inflation-adjusted last price": ["log_last_price_adj"],
-    "days since last award": ["log_days_since_last"],
-    "prior-award count": ["log1p_n_prior"],
-    "supply-class adjustments": [f"fsc_{f}" for f in WEAPON_FSCS],
+PCTS = np.arange(1, 100) / 100
+REG_COLS = ["log_quantity", "approved_source_only", "n_approved_sources", "log_last_price_adj"]  # first attempt
+INTERVALS = {"50%": (25, 75), "80%": (10, 90), "90%": (5, 95)}  # percentile pairs (1-99)
+
+
+def vol_group(r):
+    v = r.volatility
+    g = np.select([v <= 1e-9, v <= 0.05, v <= 0.15], ["never moved", "moves <5%", "moves 5-15%"], "moves >15%")
+    return pd.Series(np.where(v.isna(), "only 1 earlier award date", g), index=r.index)
+
+
+def age_group(r):
+    d = r.days_since_last
+    return pd.Series(np.select([d <= 90, d <= 365, d <= 1095], ["<3 months", "3-12 months", "1-3 years"], ">3 years"),
+                     index=r.index)
+
+
+DESIGNS = {  # candidate cell designs, compared on validation
+    "one cell (all parts)": lambda r: pd.Series("all", index=r.index),
+    "volatility groups only": vol_group,
+    "age groups only": age_group,
+    "volatility x age (20 cells)": lambda r: vol_group(r) + " | " + age_group(r),
 }
-Z = {0.5: 0.6745, 0.8: 1.2816, 0.9: 1.6449}  # two-sided normal interval half-widths
-TIERS = {"1": (1, 1), "2-4": (2, 4), "5+": (5, 10**9)}
 
 
-def features(r: pd.DataFrame) -> pd.DataFrame:
-    f = pd.DataFrame({
-        "y": np.log(r.unit_price), "log_last_price": np.log(r.last_price),
-        "log_last_price_adj": np.log(r.last_price_adj), "log_quantity": np.log(r.quantity),
-        "approved_source_only": r.approved_source_only, "n_approved_sources": r.n_approved_sources,
-        "log_days_since_last": np.log(r.days_since_last), "log1p_n_prior": np.log1p(r.n_prior),
-    })
-    for c in WEAPON_FSCS:
-        f[f"fsc_{c}"] = (r.fsc == c).astype(float)
-    return f
+def moves(r):
+    return np.log(r.unit_price / r.last_price).to_numpy()
 
 
-def fit(f, cols):
-    X = np.column_stack([np.ones(len(f))] + [f[c] for c in cols])
-    return np.linalg.lstsq(X, f.y.to_numpy(), rcond=None)[0]
+def fit_table(r, cells):
+    y = moves(r)
+    return {k: np.quantile(y[(cells == k).to_numpy()], PCTS) for k in sorted(cells.unique())}
 
 
-def predict(f, cols, coef):
-    return np.column_stack([np.ones(len(f))] + [f[c] for c in cols]) @ coef
+def pinball(y, q):
+    """Average pinball loss over the 99 percentiles (lower = the whole predicted range fits better)."""
+    return float(np.mean([np.mean(np.maximum(p * (y - q[:, i]), (p - 1) * (y - q[:, i]))) for i, p in enumerate(PCTS)]))
 
 
 def mdape(y, p):
@@ -82,16 +92,30 @@ def r2(y, p):
     return float(1 - np.sum((y - p) ** 2) / np.sum((y - y.mean()) ** 2))
 
 
-def phi(x):
-    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+def reg_features(r):
+    return pd.DataFrame({"y": np.log(r.unit_price), "log_quantity": np.log(r.quantity),
+                         "approved_source_only": r.approved_source_only, "n_approved_sources": r.n_approved_sources,
+                         "log_last_price_adj": np.log(r.last_price_adj)})
 
 
-def tier_of(n_prior):
-    return next(k for k, (lo, hi) in TIERS.items() if lo <= n_prior <= hi)
+def reg_fit(f):
+    X = np.column_stack([np.ones(len(f))] + [f[c] for c in REG_COLS])
+    return np.linalg.lstsq(X, f.y.to_numpy(), rcond=None)[0]
 
 
-def coverage(y, p, s):
-    return {lvl: float(np.mean(np.abs(y - p) <= z * s)) for lvl, z in Z.items()}
+def reg_predict(f, coef):
+    return np.column_stack([np.ones(len(f))] + [f[c] for c in REG_COLS]) @ coef
+
+
+def bell_bid(pred_log, sigma, cost):
+    """First attempt's rule: maximise P(win) x (bid - cost) on a 200-point grid, P(win) from a bell curve."""
+    lo, hi = cost * 1.05, 2 * math.exp(pred_log)
+    if lo >= hi:
+        return np.nan
+    grid = np.linspace(lo, hi, 200)
+    ep = (1 - np.array([0.5 * (1 + math.erf((math.log(b) - pred_log) / (sigma * math.sqrt(2)))) for b in grid])) \
+        * (grid - cost)
+    return float(grid[ep.argmax()]) if ep.max() > 0 else np.nan
 
 
 def table(rows, title):
@@ -101,133 +125,156 @@ def table(rows, title):
 
 def main():
     rows = build_rows(pd.read_csv(DATA, dtype={"nsn": str, "fsc": str}))
-    f = features(rows)
     end = rows.award_date.max()
     t_test, t_val = end - pd.DateOffset(months=3), end - pd.DateOffset(months=5)
     tr, va, te = rows.award_date <= t_val, (rows.award_date > t_val) & (rows.award_date <= t_test), rows.award_date > t_test
     split = {k: {"from": str(rows.award_date[m].min().date()), "to": str(rows.award_date[m].max().date()),
                  "rows": int(m.sum())} for k, m in (("train", tr), ("validation", va), ("test", te))}
     table([{"split": k, **v} for k, v in split.items()], "Split by award date")
+    y_va = moves(rows[va])
 
-    # B1. Forward selection on validation only.
-    cols, sel = list(BASE), []
-    cur = mdape(f.y[va], predict(f[va], cols, fit(f[tr], cols)))
-    for name, add in CANDIDATES.items():
-        trial = [c for c in cols if not (name.startswith("inflation") and c == "log_last_price")] + add
-        new = mdape(f.y[va], predict(f[va], trial, fit(f[tr], trial)))
-        keep = cur - new >= MIN_GAIN
-        sel.append({"term": name, "val error without": f"{cur:.2%}", "val error with": f"{new:.2%}",
-                    "kept": "yes" if keep else "no"})
-        if keep:
-            cols, cur = trial, new
-    table(sel, "B1. Feature selection (validation median absolute % error)")
+    # B1. Cell design chosen on validation only; the first attempt (regression + bell curve) for reference.
+    f = reg_features(rows)
+    coef_tr = reg_fit(f[tr])
+    pred_va = reg_predict(f[va], coef_tr)
+    sigma = float((f.y[va] - pred_va).std())
+    z = np.array([NormalDist().inv_cdf(p) for p in PCTS])
+    q_bell = (pred_va - np.log(rows.last_price[va]).to_numpy())[:, None] + sigma * z[None, :]
+    sel = [{"design": "first attempt: regression + one bell curve", "validation pinball loss": round(pinball(y_va, q_bell), 4)}]
+    for name, design in DESIGNS.items():
+        tab = fit_table(rows[tr], design(rows[tr]))
+        cv = design(rows[va])
+        q = np.vstack([tab[k] for k in cv])  # every cell has training rows
+        sel.append({"design": name, "validation pinball loss": round(pinball(y_va, q), 4)})
+    best = min(sel[1:], key=lambda d: d["validation pinball loss"])["design"]
+    for d in sel:
+        d["chosen"] = "yes" if d["design"] == best else ""
+    table(sel, "B1. Design selection (pinball loss = average error across the whole predicted range; lower is better)")
+    cells = DESIGNS[best]
 
-    # B2. One sigma from validation residuals of the train-only fit (the per-tier sigmas are recorded only).
-    coef_tr = fit(f[tr], cols)
-    res_va = f.y[va] - predict(f[va], cols, coef_tr)
-    sigma = float(res_va.std())
-    tier_va = rows.n_prior[va].map(tier_of)
-    sig3 = {k: float(res_va[tier_va == k].std()) for k in TIERS}
-    print(f"\nB2. sigma = {sigma:.4f} (for reference, by prior awards: "
-          f"{', '.join(f'{k}: {v:.4f}' for k, v in sig3.items())}; not used)")
-    coef = fit(f[tr | va], cols)  # final fit on train + validation; test is used below, once
-    print("    final coefficients:", {c: round(float(b), 4) for c, b in zip(["intercept"] + cols, coef)})
-
-    # Test predictions: baseline (last award price), v1 (unchanged synthetic-data coefficients), v2.
+    # B2. Final table on train + validation. Test is scored once below.
+    final = fit_table(rows[tr | va], cells(rows[tr | va]))
     T = rows[te].reset_index(drop=True)
-    y = f.y[te].to_numpy()
-    p_base = f.log_last_price[te].to_numpy()
-    p_v1 = V1["intercept"] + sum(V1["coefficients"][c] * f[c][te].to_numpy() for c in V1["features"])
-    p_v2 = predict(f[te], cols, coef)
-    s_te = np.full(len(T), sigma)
+    cT = cells(T)
+    y_move = moves(T)
+    qT = np.vstack([final[k] for k in cT])
+    y = np.log(T.unit_price.to_numpy())
+    log_last = np.log(T.last_price.to_numpy())
+    coef = reg_fit(f[tr | va])
+    fT = reg_features(T)
+    preds = {"baseline (last award price)": log_last,
+             "v1": V1["intercept"] + sum(V1["coefficients"][c] * fT_v1 for c, fT_v1 in
+                                         zip(V1["features"], [np.log(T.last_price), np.log(T.quantity),
+                                                               T.approved_source_only, T.n_approved_sources])),
+             "first attempt (regression)": reg_predict(fT, coef),
+             "v2 (table, 50th percentile)": log_last + qT[:, 49]}
+    preds["v1"] = preds["v1"].to_numpy()
+    print(f"\nB2. {len(final)} cells; train + validation rows per cell: "
+          f"{cells(rows[tr | va]).value_counts().sort_index().to_dict()}")
 
-    # B3. Accuracy, overall and by group.
+    # B3. Accuracy of the point price, overall and by group.
     groups = {"all test rows": np.ones(len(T), bool)}
-    groups |= {f"{k} prior awards": T.n_prior.map(tier_of).eq(k).to_numpy() for k in TIERS}
+    groups |= {f"{k} prior awards": T.n_prior.between(lo, hi).to_numpy() for k, lo, hi in
+               (("1", 1, 1), ("2-4", 2, 4), ("5+", 5, 10**9))}
     groups |= {f"FSC {c}": (T.fsc == c).to_numpy() for c in WEAPON_FSCS}
     groups["all 5 weapon FSCs"] = T.fsc.isin(WEAPON_FSCS).to_numpy()
     groups["other FSCs"] = ~T.fsc.isin(WEAPON_FSCS).to_numpy()
     acc = []
     for g, m in groups.items():
         row = {"group": g, "n": int(m.sum()), "note": "too small to conclude" if m.sum() < 30 else ""}
-        for k, p in (("baseline", p_base), ("v1", p_v1), ("v2", p_v2)):
-            row[f"{k} MdAPE"] = round(mdape(y[m], p[m]), 4) if m.sum() else None
-        for k, p in (("baseline", p_base), ("v1", p_v1), ("v2", p_v2)):
-            row[f"{k} MAPE"] = round(mape(y[m], p[m]), 4) if m.sum() else None
-        for k, p in (("baseline", p_base), ("v1", p_v1), ("v2", p_v2)):
-            row[f"{k} R2"] = round(r2(y[m], p[m]), 3) if m.sum() > 1 else None
+        for metric, fn in (("MdAPE", mdape), ("MAPE", mape), ("R2", r2)):
+            for k, p in preds.items():
+                row[f"{k.split(' (')[0]} {metric}"] = round(fn(y[m], p[m]), 4) if m.sum() > 1 else None
         acc.append(row)
-    table(acc, "B3. Test accuracy (MdAPE = median absolute % error, MAPE = mean absolute % error, R2 on log price)")
+    table(acc, "B3. Test accuracy of the predicted price (MdAPE / MAPE = median / mean absolute % error; R2 on log price)")
 
-    # B4. Calibration of the ranges and of P(win).
-    cov = {f"{int(l * 100)}%": round(float(np.mean(np.abs(y - p_v2) <= z * s_te)), 4) for l, z in Z.items()}
-    pw = {}
-    for p in (0.4, 0.5, 0.6):  # the bid at which v2 says P(win) = p: ln b = pred + sigma * z, Phi(z) = 1 - p
-        z = {0.4: 0.2533, 0.5: 0.0, 0.6: -0.2533}[p]
-        pw[f"P(win)={p:.0%}"] = round(float(np.mean(y > p_v2 + s_te * z)), 4)
+    # B4. Calibration: ranges and win chances.
+    cov = {k: round(float(np.mean((y_move >= qT[:, lo - 1]) & (y_move <= qT[:, hi - 1]))), 4)
+           for k, (lo, hi) in INTERVALS.items()}
     table([{"interval": k, "share of winning prices inside": v} for k, v in cov.items()], "B4. Range coverage on test")
-    table([{"v2 said": k, "winning price was above the bid": v} for k, v in pw.items()],
-          "B4. P(win) check on test")
+    said, won = [], []
+    for pct in (10, 30, 50, 70, 90):  # bids one cent under the 10th..90th percentile price of each line
+        x = np.log((T.last_price.to_numpy() * np.exp(qT[:, pct - 1]) - 0.01) / T.last_price.to_numpy())
+        said.append((qT > x[:, None]).mean(axis=1))
+        won.append(y_move > x)
+    said, won = np.concatenate(said), np.concatenate(won)
+    bins = pd.cut(said, [0, .2, .4, .6, .8, 1.0], include_lowest=True)
+    cal = (pd.DataFrame({"said": said, "won": won}).groupby(bins, observed=True)
+           .agg(bids=("said", "size"), said=("said", "mean"), won=("won", "mean")).round(3).reset_index())
+    cal["P(win) band"] = cal.pop("index" if "index" in cal else cal.columns[0]).astype(str)
+    table(cal.to_dict("records"), "B4. Win-chance check on test: what v2 said vs how often the bid would have won")
 
     # B5. Value in user terms (assumed costs).
     value = []
-    price, qty = np.exp(y), T.quantity.to_numpy()
+    price, qty, last = T.unit_price.to_numpy(), T.quantity.to_numpy(), T.last_price.to_numpy()
     for c in (0.7, 0.8, 0.9):
         cost = c * T.last_price_adj.to_numpy()
         bids = {
-            "(a) last price - 2%": 0.98 * T.last_price.to_numpy(),
-            "(b) v1 rule": np.array([v1_rules.decide(math.exp(p), k)["recommended_bid"] or np.nan for p, k in zip(p_v1, cost)],
-                                    dtype=float),
-            "(c) v2 profit-max": np.array([v2_decide(p, k)["recommended_bid"] or np.nan for p, k in zip(p_v2, cost)],
-                                          dtype=float),
+            "(a) last price - 2%": 0.98 * last,
+            "(b) v1 rule": np.array([v1_rules.decide(math.exp(p), k)["recommended_bid"] or np.nan
+                                     for p, k in zip(preds["v1"], cost)], float),
+            "(c) first attempt": np.array([bell_bid(p, sigma, k) for p, k in
+                                           zip(preds["first attempt (regression)"], cost)], float),
+            "(d) v2": np.array([v2_decide(l, k, co, q)["recommended_bid"] or np.nan
+                                for l, k, co, q in zip(last, cT, cost, qty)], float),
         }
         for name, b in bids.items():
             placed = ~np.isnan(b)
-            won = placed & (b < price)
-            profit = np.where(won, (b - cost) * qty, 0.0)
+            w = placed & (b < price)
+            profit = np.where(w, (b - cost) * qty, 0.0)
             value.append({"cost": f"{c:.0%} of last price", "policy": name, "lines bid": int(placed.sum()),
-                          "win rate": round(float(won.sum() / placed.sum()), 4) if placed.any() else None,
-                          "wins at a loss": int((won & (b < cost)).sum()),
-                          "total profit $": round(float(profit.sum())),
+                          "win rate": round(float(w.sum() / placed.sum()), 4) if placed.any() else None,
+                          "wins at a loss": int((w & (b < cost)).sum()), "total profit $": round(float(profit.sum())),
                           "profit per line bid $": round(float(profit.sum() / placed.sum()), 2) if placed.any() else None})
     print("\nB5. Assumption: landed cost = 70/80/90% of the inflation-adjusted last award price (known before the award);"
           " a bid wins if it is below the actual winning price; profit = (bid - cost) x quantity when won.")
     table(value, "B5. Value backtest on test")
 
-    # B6. Retrain frequency: monthly error, fresh model vs the same model fitted on data ending 3 months earlier.
-    coef_stale = fit(f[rows.award_date <= t_test - pd.DateOffset(months=3)], cols)  # final fit ends at t_test
-    p_stale = predict(f[te], cols, coef_stale)
+    # B6. Retrain frequency: the same table fitted on data ending 3 months earlier, on the same test rows.
+    old = rows.award_date <= t_test - pd.DateOffset(months=3)
+    stale = fit_table(rows[old], cells(rows[old]))
+    qS = np.vstack([stale[k] for k in cT])
     month = T.award_date.dt.to_period("M").astype(str).to_numpy()
-    drift = [{"month": m, "n": int((month == m).sum()), "v2 MdAPE": round(mdape(y[month == m], p_v2[month == m]), 4),
-              "v2 fitted 3 months earlier": round(mdape(y[month == m], p_stale[month == m]), 4),
-              "baseline": round(mdape(y[month == m], p_base[month == m]), 4)} for m in sorted(set(month))]
+    drift = []
+    for m in sorted(set(month)):
+        k = month == m
+        drift.append({"month": m, "n": int(k.sum()), "v2 pinball": round(pinball(y_move[k], qT[k]), 4),
+                      "v2 fitted 3 months earlier": round(pinball(y_move[k], qS[k]), 4),
+                      "v2 MdAPE": round(mdape(y[k], preds["v2 (table, 50th percentile)"][k]), 4),
+                      "baseline MdAPE": round(mdape(y[k], log_last[k]), 4)})
     table(drift, "B6. Test error by month")
 
     # B8. Record.
     model = {
-        "name": "Invisible Hand group v2: winning unit price, spread and profit-maximising bid",
-        "data": f"real DIBBS awards exported {date.today()} (production award_history, production price filter)",
-        "features": cols, "intercept": float(coef[0]),
-        "coefficients": {c: float(b) for c, b in zip(cols, coef[1:])},
-        "sigma": sigma, "sigma_by_prior_awards_not_used": sig3,
-        "split": split, "feature_selection": sel, "test_accuracy": acc, "test_interval_coverage": cov,
-        "test_pwin_check": pw, "value_backtest": value, "monthly_error": drift,
-        "notes": ["PPI from ml/data/ppi.csv: months after Aug 2026 use Aug 2026, months before Jan 2015 use Jan 2015.",
+        "name": "Invisible Hand group v2: table of past price moves by part volatility x age, profit-maximising bid",
+        "data": f"real DIBBS awards exported 2026-12-08 (production award_history, production price filter); fitted {date.today()}",
+        "design": best, "cells": {k: [float(v) for v in q] for k, q in final.items()},
+        "first_attempt": {"features": REG_COLS, "intercept": float(coef[0]),
+                          "coefficients": dict(zip(REG_COLS, map(float, coef[1:]))), "sigma": sigma},
+        "split": split, "design_selection": sel, "test_accuracy": acc, "test_interval_coverage": cov,
+        "test_pwin_check": cal.to_dict("records"), "value_backtest": value, "monthly_error": drift,
+        "notes": ["Costs in B5 use the inflation-adjusted last price: PPI from ml/data/ppi.csv, months after Aug 2026 "
+                  "use Aug 2026, months before Jan 2015 use Jan 2015.",
                   "v1 = coefficients from ml/v1/v1_model.json (fitted on synthetic data), unchanged.",
                   "Baseline = winning price equals the last award price for the NSN."],
     }
     OUT.write_text(json.dumps(model, indent=2) + "\n")
     print(f"\nwrote {OUT}")
 
-    # price_model.py is the packaged model the app uses: its saved numbers must reproduce this fit on every row.
-    fitted = predict(f, cols, coef)
-    packaged = np.array([predict_log_price(adjusted_last_price(r.last_price, r.fsc, r.last_date, r.award_date),
-                                           r.quantity, r.approved_source_only, r.n_approved_sources)
-                         for r in rows.itertuples()])
-    ok_pred = int(np.sum(np.isclose(packaged, fitted, rtol=0, atol=1e-9)))
-    ok_sigma = math.isclose(price_model.SIGMA, sigma, rel_tol=1e-12)
-    print(f"price_model.predict_log_price matches the fit on {ok_pred:,} of {len(rows):,} rows; "
-          f"SIGMA matches: {ok_sigma}")
+    # price_model.py is the packaged model the app uses: its numbers and its feature code must reproduce this fit.
+    same_table = set(price_model.TABLE) == set(final) and all(
+        np.allclose(price_model.TABLE[k], final[k], rtol=0, atol=5e-6) for k in final)  # stored to 5 decimals
+    a = pd.read_csv(DATA, dtype={"nsn": str})
+    a["award_date"] = pd.to_datetime(a.award_date).dt.date
+    a["cbase"] = a.contract_number.map(contract_base)
+    a = a.drop_duplicates(["nsn", "cbase", "award_date", "quantity", "unit_price"])
+    hist = {n: list(zip(g.award_date, g.unit_price)) for n, g in a.groupby("nsn")}
+    ok = 0
+    for r, c in zip(rows.itertuples(), cells(rows)):
+        lp, ld, vol = price_model.part_facts(hist[r.nsn], r.award_date.date())
+        ok += math.isclose(lp, r.last_price) and price_model.cell(vol, (r.award_date.date() - ld).days) == c
+    print(f"price_model.TABLE matches the fit: {same_table}; part_facts + cell reproduce last price and cell on "
+          f"{ok:,} of {len(rows):,} rows")
 
 
 if __name__ == "__main__":

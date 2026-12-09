@@ -5,6 +5,7 @@ Every feature uses only awards for that NSN dated strictly before the row's awar
   last_price_adj   last_price x PPI(month of this award) / PPI(month of the last award)
   days_since_last  days between the last award and this one
   n_prior          number of earlier awards for the NSN
+  last_quantity    median quantity on that most recent earlier award date
   volatility       median absolute log change in price between the NSN's earlier award dates (NaN if only one)
 Approved-source facts are per part: missing values are filled with approved_source_only=0, n_approved_sources=1.
 
@@ -65,15 +66,16 @@ def build_rows(awards: pd.DataFrame, report: bool = False) -> pd.DataFrame:
 
     # 2. Strictly-earlier history per NSN: collapse to one entry per (NSN, date), then shift by one date.
     days = (a.groupby(["nsn", "award_date"])
-              .agg(day_price=("unit_price", "median"), day_count=("unit_price", "size"))
+              .agg(day_price=("unit_price", "median"), day_count=("unit_price", "size"), day_qty=("quantity", "median"))
               .reset_index().sort_values(["nsn", "award_date"]))
     g = days.groupby("nsn")
     days["last_price"] = g.day_price.shift(1)
     days["last_date"] = g.award_date.shift(1)
+    days["last_quantity"] = g.day_qty.shift(1)
     days["n_prior"] = g.day_count.cumsum() - days.day_count
     days["abs_change"] = np.abs(np.log(days.day_price / days.last_price))  # change INTO this date
     days["volatility"] = days.groupby("nsn").abs_change.transform(lambda s: s.expanding().median().shift(1))
-    rows = a.merge(days[["nsn", "award_date", "last_price", "last_date", "n_prior", "volatility"]],
+    rows = a.merge(days[["nsn", "award_date", "last_price", "last_date", "last_quantity", "n_prior", "volatility"]],
                    on=["nsn", "award_date"])
     rows = rows[rows.n_prior > 0].copy()
     n_with_prior = len(rows)

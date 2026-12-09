@@ -1,20 +1,24 @@
 """Group v2 model on real DIBBS awards: a lookup table of past price moves, and a profit-maximising bid.
 
-  x (known before the award, from the NSN's earlier awards only):
-      last_price (most recent earlier award date), volatility (median absolute log price change between earlier
-      award dates), age (days since the last award)
+  x (known before the award, from the NSN's earlier awards only, plus this order's quantity):
+      last_price and last_quantity (most recent earlier award date), volatility (median absolute log price change
+      between earlier award dates), age (days since the last award), quantity / last_quantity
   y = log(winning unit price / last_price): how far the winning price moves from the last award.
 
   1. Cell: 5 volatility groups (never moved, <5%, 5-15%, >15%, only one earlier award date) x 4 age groups
-     (<3 months, 3-12 months, 1-3 years, >3 years) = 20 cells.
-  2. Table: for each cell, the 99 percentiles of y over the training awards in that cell.
+     (<3 months, 3-12 months, 1-3 years, >3 years) x 3 order sizes (under half, half to double, over double the
+     last order) = 60 cells.
+  2. Table: for each cell, the 99 percentiles of y over the training awards in that cell, stretched around the
+     cell's median by one factor K chosen on validation (recent prices move more than the long history).
   3. P(win at bid b) = share of the cell's percentiles above log(b / last_price). Predicted price = 50th percentile.
   4. Bid (bid_rules.py): one cent under the percentile price that maximises P(win) x (bid - landed cost);
      NO BID if the expected profit for the line is under $50.
 
 Split by award date (never random): test = last 3 months, validation = the 2 months before, train = the rest.
-The cell design is chosen on validation only; test is scored once. Rows come from build_rows.py.
-The first v2 attempt (regression on log price + one bell-curve spread) is kept as a comparison row.
+The cell design and K are chosen on validation only. Rows come from build_rows.py. Two rounds, both scored on test:
+round 1 = 20 cells, no stretch; round 2 = order-size groups + stretch (this file); a third idea, training on recent
+years only, did not help on validation and was dropped. The first v2 attempt (regression on log price + one
+bell-curve spread) is kept as a comparison row.
 
 Run from ml/:  python v2/fit_v2.py   (needs ml/v2/data/awards.csv from export_awards.py)
 """
@@ -58,12 +62,24 @@ def age_group(r):
                      index=r.index)
 
 
+def size_group(r):
+    q = r.quantity / r.last_quantity
+    return pd.Series(np.select([q <= 0.5, q <= 2], ["smaller order", "similar order"], "larger order"), index=r.index)
+
+
 DESIGNS = {  # candidate cell designs, compared on validation
     "one cell (all parts)": lambda r: pd.Series("all", index=r.index),
     "volatility groups only": vol_group,
     "age groups only": age_group,
     "volatility x age (20 cells)": lambda r: vol_group(r) + " | " + age_group(r),
+    "volatility x age x order size (60 cells)": lambda r: vol_group(r) + " | " + age_group(r) + " | " + size_group(r),
 }
+STRETCHES = [round(1 + 0.1 * i, 1) for i in range(11)]  # 1.0 .. 2.0
+
+
+def stretch(tab, k):
+    """Widen each cell's percentiles around its median by factor k (k = 1: unchanged)."""
+    return {c: q[49] + k * (q - q[49]) for c, q in tab.items()}
 
 
 def moves(r):
@@ -151,9 +167,15 @@ def main():
         d["chosen"] = "yes" if d["design"] == best else ""
     table(sel, "B1. Design selection (pinball loss = average error across the whole predicted range; lower is better)")
     cells = DESIGNS[best]
+    tab_tr = fit_table(rows[tr], cells(rows[tr]))
+    q_va = np.vstack([tab_tr[k] for k in cells(rows[va])])
+    st = [{"stretch K": k, "validation pinball loss": round(pinball(y_va, q_va[:, [49]] + k * (q_va - q_va[:, [49]])), 5)}
+          for k in STRETCHES]
+    K = min(st, key=lambda d: d["validation pinball loss"])["stretch K"]
+    table(st, f"B1. Stretch chosen on validation: K = {K}")
 
-    # B2. Final table on train + validation. Test is scored once below.
-    final = fit_table(rows[tr | va], cells(rows[tr | va]))
+    # B2. Final table on train + validation, stretched by K. Test is scored once below.
+    final = stretch(fit_table(rows[tr | va], cells(rows[tr | va])), K)
     T = rows[te].reset_index(drop=True)
     cT = cells(T)
     y_move = moves(T)
@@ -232,7 +254,7 @@ def main():
 
     # B6. Retrain frequency: the same table fitted on data ending 3 months earlier, on the same test rows.
     old = rows.award_date <= t_test - pd.DateOffset(months=3)
-    stale = fit_table(rows[old], cells(rows[old]))
+    stale = stretch(fit_table(rows[old], cells(rows[old])), K)
     qS = np.vstack([stale[k] for k in cT])
     month = T.award_date.dt.to_period("M").astype(str).to_numpy()
     drift = []
@@ -246,9 +268,10 @@ def main():
 
     # B8. Record.
     model = {
-        "name": "Invisible Hand group v2: table of past price moves by part volatility x age, profit-maximising bid",
+        "name": "Invisible Hand group v2: table of past price moves by part volatility x age x order size, profit-maximising bid",
         "data": f"real DIBBS awards exported 2026-12-08 (production award_history, production price filter); fitted {date.today()}",
-        "design": best, "cells": {k: [float(v) for v in q] for k, q in final.items()},
+        "design": best, "stretch_K": K, "stretch_selection": st,
+        "cells": {k: [float(v) for v in q] for k, q in final.items()},
         "first_attempt": {"features": REG_COLS, "intercept": float(coef[0]),
                           "coefficients": dict(zip(REG_COLS, map(float, coef[1:]))), "sigma": sigma},
         "split": split, "design_selection": sel, "test_accuracy": acc, "test_interval_coverage": cov,
@@ -268,11 +291,11 @@ def main():
     a["award_date"] = pd.to_datetime(a.award_date).dt.date
     a["cbase"] = a.contract_number.map(contract_base)
     a = a.drop_duplicates(["nsn", "cbase", "award_date", "quantity", "unit_price"])
-    hist = {n: list(zip(g.award_date, g.unit_price)) for n, g in a.groupby("nsn")}
+    hist = {n: list(zip(g.award_date, g.unit_price, g.quantity)) for n, g in a.groupby("nsn")}
     ok = 0
     for r, c in zip(rows.itertuples(), cells(rows)):
-        lp, ld, vol = price_model.part_facts(hist[r.nsn], r.award_date.date())
-        ok += math.isclose(lp, r.last_price) and price_model.cell(vol, (r.award_date.date() - ld).days) == c
+        lp, lq, ld, vol = price_model.part_facts(hist[r.nsn], r.award_date.date())
+        ok += math.isclose(lp, r.last_price) and price_model.cell(vol, (r.award_date.date() - ld).days, r.quantity, lq) == c
     print(f"price_model.TABLE matches the fit: {same_table}; part_facts + cell reproduce last price and cell on "
           f"{ok:,} of {len(rows):,} rows")
 

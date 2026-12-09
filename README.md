@@ -6,10 +6,12 @@ receives the finished model files.
 ## Group v2 model (`ml/v2/`, tag `v2`): the one the app uses
 
 Real DIBBS awards (production `award_history`, production price filter), time-ordered split (train / 2
-validation months / 3 test months). Each line is put in one of 20 part types: how much the part's price has
-moved between its earlier awards (5 groups) x how old its last award is (4 groups). For each type, a table of how
-far past winning prices landed from the last award price gives the predicted price, the 80% range and P(win);
-the bid maximises P(win) x (bid - landed cost), and the rule says NO BID if the line is expected to make under $50.
+validation months / 3 test months). Each line is put in one of 60 part types: how much the part's price has
+moved between its earlier awards (5 groups) x how old its last award is (4 groups) x this order's size against the
+last one (3 groups). For each type, a table of how far past winning prices landed from the last award price
+(stretched by 1.3, measured on validation) gives the predicted price, the 80% range and P(win); the bid maximises
+P(win) x (bid - landed cost), and the rule says NO BID if the line is approved-source-only and you cannot supply
+an approved source's part, or if it is expected to make under $50.
 The first v2 attempt (regression on log price + one bell-curve spread) is kept in `fit_v2.py` as a comparison.
 
 | File | What it is |

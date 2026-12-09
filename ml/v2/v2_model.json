@@ -1,0 +1,452 @@
+{
+  "name": "Invisible Hand group v2: winning unit price, spread and profit-maximising bid",
+  "data": "real DIBBS awards exported 2026-12-09 (production award_history, production price filter)",
+  "features": [
+    "log_quantity",
+    "approved_source_only",
+    "n_approved_sources",
+    "log_last_price_adj"
+  ],
+  "intercept": 0.30061824422006517,
+  "coefficients": {
+    "log_quantity": -0.039541060229865366,
+    "approved_source_only": 0.05043508288685654,
+    "n_approved_sources": -0.0030934219055971128,
+    "log_last_price_adj": 0.9569967908774636
+  },
+  "sigma": 0.5170105462838851,
+  "sigma_by_prior_awards_not_used": {
+    "1": 0.6776093261929056,
+    "2-4": 0.6086611395476137,
+    "5+": 0.4892108191577895
+  },
+  "split": {
+    "train": {
+      "from": "2002-03-21",
+      "to": "2026-07-08",
+      "rows": 179658
+    },
+    "validation": {
+      "from": "2026-07-09",
+      "to": "2026-09-08",
+      "rows": 3056
+    },
+    "test": {
+      "from": "2026-09-09",
+      "to": "2026-12-08",
+      "rows": 6774
+    }
+  },
+  "feature_selection": [
+    {
+      "term": "inflation-adjusted last price",
+      "val error without": "15.91%",
+      "val error with": "14.79%",
+      "kept": "yes"
+    },
+    {
+      "term": "days since last award",
+      "val error without": "14.79%",
+      "val error with": "15.78%",
+      "kept": "no"
+    },
+    {
+      "term": "prior-award count",
+      "val error without": "14.79%",
+      "val error with": "14.86%",
+      "kept": "no"
+    },
+    {
+      "term": "supply-class adjustments",
+      "val error without": "14.79%",
+      "val error with": "14.85%",
+      "kept": "no"
+    }
+  ],
+  "test_accuracy": [
+    {
+      "group": "all test rows",
+      "n": 6774,
+      "note": "",
+      "baseline MdAPE": 0.1404,
+      "v1 MdAPE": 0.2059,
+      "v2 MdAPE": 0.1649,
+      "baseline MAPE": 0.3391,
+      "v1 MAPE": 0.3913,
+      "v2 MAPE": 0.3673,
+      "baseline R2": 0.946,
+      "v1 R2": 0.95,
+      "v2 R2": 0.956
+    },
+    {
+      "group": "1 prior awards",
+      "n": 430,
+      "note": "",
+      "baseline MdAPE": 0.2602,
+      "v1 MdAPE": 0.3116,
+      "v2 MdAPE": 0.2574,
+      "baseline MAPE": 0.4879,
+      "v1 MAPE": 0.5548,
+      "v2 MAPE": 0.5481,
+      "baseline R2": 0.898,
+      "v1 R2": 0.914,
+      "v2 R2": 0.927
+    },
+    {
+      "group": "2-4 prior awards",
+      "n": 1173,
+      "note": "",
+      "baseline MdAPE": 0.2239,
+      "v1 MdAPE": 0.2902,
+      "v2 MdAPE": 0.2452,
+      "baseline MAPE": 0.4387,
+      "v1 MAPE": 0.5183,
+      "v2 MAPE": 0.5033,
+      "baseline R2": 0.921,
+      "v1 R2": 0.928,
+      "v2 R2": 0.938
+    },
+    {
+      "group": "5+ prior awards",
+      "n": 5171,
+      "note": "",
+      "baseline MdAPE": 0.1163,
+      "v1 MdAPE": 0.182,
+      "v2 MdAPE": 0.1466,
+      "baseline MAPE": 0.3041,
+      "v1 MAPE": 0.3489,
+      "v2 MAPE": 0.3214,
+      "baseline R2": 0.954,
+      "v1 R2": 0.957,
+      "v2 R2": 0.961
+    },
+    {
+      "group": "FSC 2530",
+      "n": 173,
+      "note": "",
+      "baseline MdAPE": 0.0482,
+      "v1 MdAPE": 0.1236,
+      "v2 MdAPE": 0.092,
+      "baseline MAPE": 0.1941,
+      "v1 MAPE": 0.2422,
+      "v2 MAPE": 0.2139,
+      "baseline R2": 0.932,
+      "v1 R2": 0.927,
+      "v2 R2": 0.946
+    },
+    {
+      "group": "FSC 1005",
+      "n": 97,
+      "note": "",
+      "baseline MdAPE": 0.0577,
+      "v1 MdAPE": 0.1206,
+      "v2 MdAPE": 0.1061,
+      "baseline MAPE": 0.1864,
+      "v1 MAPE": 0.2196,
+      "v2 MAPE": 0.1987,
+      "baseline R2": 0.965,
+      "v1 R2": 0.961,
+      "v2 R2": 0.969
+    },
+    {
+      "group": "FSC 1010",
+      "n": 5,
+      "note": "too small to conclude",
+      "baseline MdAPE": 0.0673,
+      "v1 MdAPE": 0.1007,
+      "v2 MdAPE": 0.1367,
+      "baseline MAPE": 0.7586,
+      "v1 MAPE": 0.767,
+      "v2 MAPE": 0.6958,
+      "baseline R2": 0.816,
+      "v1 R2": 0.804,
+      "v2 R2": 0.869
+    },
+    {
+      "group": "FSC 1055",
+      "n": 3,
+      "note": "too small to conclude",
+      "baseline MdAPE": 0.0126,
+      "v1 MdAPE": 0.0851,
+      "v2 MdAPE": 0.121,
+      "baseline MAPE": 0.2093,
+      "v1 MAPE": 0.2435,
+      "v2 MAPE": 0.1334,
+      "baseline R2": -81.511,
+      "v1 R2": -73.174,
+      "v2 R2": -9.09
+    },
+    {
+      "group": "FSC 5855",
+      "n": 12,
+      "note": "too small to conclude",
+      "baseline MdAPE": 0.0014,
+      "v1 MdAPE": 0.1062,
+      "v2 MdAPE": 0.0848,
+      "baseline MAPE": 0.0787,
+      "v1 MAPE": 0.1642,
+      "v2 MAPE": 0.1322,
+      "baseline R2": 0.977,
+      "v1 R2": 0.972,
+      "v2 R2": 0.977
+    },
+    {
+      "group": "all 5 weapon FSCs",
+      "n": 290,
+      "note": "",
+      "baseline MdAPE": 0.0534,
+      "v1 MdAPE": 0.12,
+      "v2 MdAPE": 0.1015,
+      "baseline MAPE": 0.1966,
+      "v1 MAPE": 0.2404,
+      "v2 MAPE": 0.2129,
+      "baseline R2": 0.949,
+      "v1 R2": 0.945,
+      "v2 R2": 0.959
+    },
+    {
+      "group": "other FSCs",
+      "n": 6484,
+      "note": "",
+      "baseline MdAPE": 0.1449,
+      "v1 MdAPE": 0.2104,
+      "v2 MdAPE": 0.1697,
+      "baseline MAPE": 0.3454,
+      "v1 MAPE": 0.3981,
+      "v2 MAPE": 0.3742,
+      "baseline R2": 0.943,
+      "v1 R2": 0.948,
+      "v2 R2": 0.953
+    }
+  ],
+  "test_interval_coverage": {
+    "50%": 0.7133,
+    "80%": 0.8528,
+    "90%": 0.8958
+  },
+  "test_pwin_check": {
+    "P(win)=40%": 0.2707,
+    "P(win)=50%": 0.4886,
+    "P(win)=60%": 0.7076
+  },
+  "value_backtest": [
+    {
+      "cost": "70% of last price",
+      "policy": "(a) last price - 2%",
+      "lines bid": 6774,
+      "win rate": 0.6916,
+      "wins at a loss": 541,
+      "total profit $": 10131596,
+      "profit per line bid $": 1495.66
+    },
+    {
+      "cost": "70% of last price",
+      "policy": "(b) v1 rule",
+      "lines bid": 6150,
+      "win rate": 0.4985,
+      "wins at a loss": 1,
+      "total profit $": 5938394,
+      "profit per line bid $": 965.59
+    },
+    {
+      "cost": "70% of last price",
+      "policy": "(c) v2 profit-max",
+      "lines bid": 6774,
+      "win rate": 0.1879,
+      "wins at a loss": 0,
+      "total profit $": 5207240,
+      "profit per line bid $": 768.71
+    },
+    {
+      "cost": "80% of last price",
+      "policy": "(a) last price - 2%",
+      "lines bid": 6774,
+      "win rate": 0.6916,
+      "wins at a loss": 1012,
+      "total profit $": 5597960,
+      "profit per line bid $": 826.39
+    },
+    {
+      "cost": "80% of last price",
+      "policy": "(b) v1 rule",
+      "lines bid": 5422,
+      "win rate": 0.4594,
+      "wins at a loss": 0,
+      "total profit $": 2028922,
+      "profit per line bid $": 374.2
+    },
+    {
+      "cost": "80% of last price",
+      "policy": "(c) v2 profit-max",
+      "lines bid": 6774,
+      "win rate": 0.1636,
+      "wins at a loss": 0,
+      "total profit $": 4414515,
+      "profit per line bid $": 651.69
+    },
+    {
+      "cost": "90% of last price",
+      "policy": "(a) last price - 2%",
+      "lines bid": 6774,
+      "win rate": 0.6916,
+      "wins at a loss": 1490,
+      "total profit $": 1064323,
+      "profit per line bid $": 157.12
+    },
+    {
+      "cost": "90% of last price",
+      "policy": "(b) v1 rule",
+      "lines bid": 4028,
+      "win rate": 0.3729,
+      "wins at a loss": 0,
+      "total profit $": 353593,
+      "profit per line bid $": 87.78
+    },
+    {
+      "cost": "90% of last price",
+      "policy": "(c) v2 profit-max",
+      "lines bid": 6774,
+      "win rate": 0.1438,
+      "wins at a loss": 0,
+      "total profit $": 3932409,
+      "profit per line bid $": 580.52
+    }
+  ],
+  "monthly_error": [
+    {
+      "month": "2026-09",
+      "n": 2228,
+      "v2 MdAPE": 0.1476,
+      "v2 fitted 3 months earlier": 0.1476,
+      "baseline": 0.1199
+    },
+    {
+      "month": "2026-10",
+      "n": 2732,
+      "v2 MdAPE": 0.1642,
+      "v2 fitted 3 months earlier": 0.1642,
+      "baseline": 0.1434
+    },
+    {
+      "month": "2026-11",
+      "n": 1470,
+      "v2 MdAPE": 0.1864,
+      "v2 fitted 3 months earlier": 0.1851,
+      "baseline": 0.1571
+    },
+    {
+      "month": "2026-12",
+      "n": 344,
+      "v2 MdAPE": 0.1954,
+      "v2 fitted 3 months earlier": 0.1941,
+      "baseline": 0.1948
+    }
+  ],
+  "notes": [
+    "PPI from ml/data/ppi.csv: months after Aug 2026 use Aug 2026, months before Jan 2015 use Jan 2015.",
+    "v1 = coefficients from ml/v1/v1_model.json (fitted on synthetic data), unchanged.",
+    "Baseline = winning price equals the last award price for the NSN."
+  ],
+  "lgbm_comparison": {
+    "source": "production run 6 eval_model (train to 2026-06-15, calibrated to 2026-07-15)",
+    "matched_rows": 6577,
+    "results": [
+      {
+        "rows": "matched test rows",
+        "n": 6577,
+        "model": "baseline",
+        "MdAPE": 0.1419,
+        "MAPE": 0.3391,
+        "R2": 0.945
+      },
+      {
+        "rows": "matched test rows",
+        "n": 6577,
+        "model": "v1",
+        "MdAPE": 0.2039,
+        "MAPE": 0.3902,
+        "R2": 0.95
+      },
+      {
+        "rows": "matched test rows",
+        "n": 6577,
+        "model": "v2",
+        "MdAPE": 0.1631,
+        "MAPE": 0.3673,
+        "R2": 0.955
+      },
+      {
+        "rows": "matched test rows",
+        "n": 6577,
+        "model": "LightGBM (production, held-out)",
+        "MdAPE": 0.1409,
+        "MAPE": 0.324,
+        "R2": 0.96
+      },
+      {
+        "rows": "all 5 weapon FSCs",
+        "n": 280,
+        "model": "baseline",
+        "MdAPE": 0.0517,
+        "MAPE": 0.1998,
+        "R2": 0.947
+      },
+      {
+        "rows": "all 5 weapon FSCs",
+        "n": 280,
+        "model": "v1",
+        "MdAPE": 0.1209,
+        "MAPE": 0.2438,
+        "R2": 0.943
+      },
+      {
+        "rows": "all 5 weapon FSCs",
+        "n": 280,
+        "model": "v2",
+        "MdAPE": 0.1019,
+        "MAPE": 0.2157,
+        "R2": 0.957
+      },
+      {
+        "rows": "all 5 weapon FSCs",
+        "n": 280,
+        "model": "LightGBM (production, held-out)",
+        "MdAPE": 0.0476,
+        "MAPE": 0.1754,
+        "R2": 0.962
+      },
+      {
+        "rows": "other FSCs",
+        "n": 6297,
+        "model": "baseline",
+        "MdAPE": 0.1462,
+        "MAPE": 0.3453,
+        "R2": 0.943
+      },
+      {
+        "rows": "other FSCs",
+        "n": 6297,
+        "model": "v1",
+        "MdAPE": 0.2084,
+        "MAPE": 0.3967,
+        "R2": 0.947
+      },
+      {
+        "rows": "other FSCs",
+        "n": 6297,
+        "model": "v2",
+        "MdAPE": 0.1683,
+        "MAPE": 0.374,
+        "R2": 0.953
+      },
+      {
+        "rows": "other FSCs",
+        "n": 6297,
+        "model": "LightGBM (production, held-out)",
+        "MdAPE": 0.1468,
+        "MAPE": 0.3306,
+        "R2": 0.958
+      }
+    ]
+  }
+}

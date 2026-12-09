@@ -1,3 +1,6 @@
 # Group v1 model (ml/v1/fit_v1.py)
 numpy>=2.0
 pandas>=2.2
+
+# v2 export (ml/v2/export_awards.py): read-only Postgres driver
+psycopg[binary]>=3.2,<4

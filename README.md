@@ -3,7 +3,24 @@
 Where the team's models are built. The app (`invisible-hand-app_GROUP2`) never runs anything here: it only
 receives the finished model files.
 
-## Group v1 model (`ml/v1/`)
+## Group v2 model (`ml/v2/`, tag `v2`): the one the app uses
+
+Real DIBBS awards (production `award_history`, production price filter), time-ordered split (train / 2
+validation months / 3 test months). One regression on log price (inflation-adjusted last price, quantity,
+approved-source facts), one spread (sigma) for the 80% range and P(win), and the bid that maximises
+P(win) x (bid - landed cost).
+
+| File | What it is |
+|---|---|
+| `export_awards.py` | Reads the award history (SELECT only; `DATABASE_PUBLIC_URL` from the environment) into `ml/v2/data/` (git-ignored) |
+| `build_rows.py` | One row per award with strictly-earlier features |
+| `fit_v2.py` | Feature selection on validation, final fit, all test results, `v2_model.json`, and the check that the packaged model reproduces the fit |
+| `compare_lgbm.py` | Scores production's held-out LightGBM on the same test rows |
+| `price_model.py`, `bid_rules.py`, `INTEGRATION.md` | The packaged model and decision logic for the app (standard library only) |
+
+Run from `ml/`: `python v2/export_awards.py`, then `python v2/fit_v2.py`, then `python v2/compare_lgbm.py`.
+
+## Group v1 model (`ml/v1/`, tag `v1`): synthetic data, kept for comparison
 
 Predicts the winning unit price of one DIBBS line, then decides bid / no bid.
 
